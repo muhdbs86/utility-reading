@@ -123,34 +123,104 @@ function formatDateYMD(dateMs) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-function getReadingCycleInfo(dateMs, cycleDay = 28) {
-  const dt = new Date(dateMs || Date.now());
-  let year = dt.getFullYear();
-  let month = dt.getMonth();
-  
-  if (dt.getDate() < cycleDay) {
-    month -= 1;
-    if (month < 0) {
-      month = 11;
-      year -= 1;
+function getCycleKey(year, month) {
+  const dt = new Date(year, month, 1);
+  return dt.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+}
+
+// Intelligent Cycle Assignment Engine with Custom End Date Overrides
+function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
+  const cycleRanges = { ELECTRICITY: {}, WATER: {} };
+
+  ['ELECTRICITY', 'WATER'].forEach(type => {
+    const cycleDay = type === 'ELECTRICITY' ? defaultElecDay : defaultWaterDay;
+    const items = readings
+      .filter(r => r.type === type)
+      .sort((a, b) => (a.readingDate || a.timestamp || 0) - (b.readingDate || b.timestamp || 0));
+
+    // 1. Gather declared cycle end cutoffs
+    const cutoffs = {};
+    items.forEach(item => {
+      if (item.isCycleEnd) {
+        const itemTime = item.readingDate || item.timestamp || Date.now();
+        const dt = new Date(itemTime);
+        let y = dt.getFullYear();
+        let m = dt.getMonth();
+        if (dt.getDate() < cycleDay) {
+          m -= 1;
+          if (m < 0) { m = 11; y -= 1; }
+        }
+        const idx = y * 12 + m;
+        cutoffs[idx] = { dateMs: itemTime, itemId: item.id };
+      }
+    });
+
+    // 2. Assign each reading to its cycle, pushing entries after a custom cutoff to the next cycle
+    items.forEach(item => {
+      const itemTime = item.readingDate || item.timestamp || Date.now();
+      const dt = new Date(itemTime);
+      let y = dt.getFullYear();
+      let m = dt.getMonth();
+      if (dt.getDate() < cycleDay) {
+        m -= 1;
+        if (m < 0) { m = 11; y -= 1; }
+      }
+      let idx = y * 12 + m;
+
+      // If a cutoff exists for this cycle, and this reading is AFTER the cutoff, advance to next cycle
+      while (cutoffs[idx] && item.id !== cutoffs[idx].itemId && itemTime > cutoffs[idx].dateMs) {
+        idx += 1;
+      }
+
+      const assignedY = Math.floor(idx / 12);
+      const assignedM = idx % 12;
+      item._cycleYear = assignedY;
+      item._cycleMonth = assignedM;
+      item._cycleKey = getCycleKey(assignedY, assignedM);
+    });
+
+    // 3. Compute dynamic date ranges per cycle for this utility type
+    const allAssignedIndices = new Set(items.map(it => it._cycleYear * 12 + it._cycleMonth));
+    
+    // Also include current month's cycle
+    const nowDt = new Date();
+    let curY = nowDt.getFullYear();
+    let curM = nowDt.getMonth();
+    if (nowDt.getDate() < cycleDay) {
+      curM -= 1;
+      if (curM < 0) { curM = 11; curY -= 1; }
     }
-  }
-  
-  const cycleDate = new Date(year, month, 1);
-  const monthName = cycleDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  
-  const startDate = new Date(year, month, cycleDay);
-  let endMonth = month + 1;
-  let endYear = year;
-  if (endMonth > 11) {
-    endMonth = 0;
-    endYear += 1;
-  }
-  const endDate = new Date(endYear, endMonth, cycleDay - 1);
-  
-  const rangeStr = `${formatDateDMY(startDate.getTime())} - ${formatDateDMY(endDate.getTime())}`;
-  
-  return { monthName, year, month, rangeStr };
+    allAssignedIndices.add(curY * 12 + curM);
+
+    allAssignedIndices.forEach(idx => {
+      const y = Math.floor(idx / 12);
+      const m = idx % 12;
+      const key = getCycleKey(y, m);
+
+      // Start Date: If previous cycle had a cutoff, start is the next day. Otherwise default cycleDay.
+      let startDate;
+      if (cutoffs[idx - 1]) {
+        startDate = new Date(cutoffs[idx - 1].dateMs + 86400000);
+      } else {
+        startDate = new Date(y, m, cycleDay);
+      }
+
+      // End Date: If this cycle has a cutoff, use it. Otherwise default cycleDay - 1.
+      let endDate;
+      if (cutoffs[idx]) {
+        endDate = new Date(cutoffs[idx].dateMs);
+      } else {
+        let endM = m + 1;
+        let endY = y;
+        if (endM > 11) { endM = 0; endY += 1; }
+        endDate = new Date(endY, endM, cycleDay - 1);
+      }
+
+      cycleRanges[type][key] = `${formatDateDMY(startDate.getTime())} - ${formatDateDMY(endDate.getTime())}`;
+    });
+  });
+
+  return cycleRanges;
 }
 
 // Calculation Utilities
@@ -185,7 +255,7 @@ function rechainAndRecalculateReadings(type) {
 
   const items = userReadings
     .filter(r => r.type === type)
-    .sort((a, b) => (a.readingDate || a.timestamp || 0) - (a.readingDate || a.timestamp || 0));
+    .sort((a, b) => (a.readingDate || a.timestamp || 0) - (b.readingDate || b.timestamp || 0));
 
   if (items.length === 0) return;
 
@@ -775,7 +845,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
   });
 });
 
-// Firebase Cloud Sync Helpers (Single Source of Truth)
+// Firebase Cloud Sync Helpers
 async function syncReadingsToFirebase() {
   if (db && currentUser) {
     try {
@@ -833,7 +903,8 @@ if (btnSaveW) btnSaveW.addEventListener('click', async () => {
     readingDate: Date.now(),
     timestamp: Date.now(),
     date: new Date().toISOString(),
-    cycleStartDate: cycleDate
+    cycleStartDate: cycleDate,
+    isCycleEnd: false
   };
 
   await saveAndSyncReading(item);
@@ -868,7 +939,8 @@ if (btnSaveE) btnSaveE.addEventListener('click', async () => {
     readingDate: Date.now(),
     timestamp: Date.now(),
     date: new Date().toISOString(),
-    cycleStartDate: cycleDate
+    cycleStartDate: cycleDate,
+    isCycleEnd: false
   };
 
   await saveAndSyncReading(item);
@@ -896,26 +968,26 @@ function renderHistory() {
   const refuseP = getActiveProvider('REFUSE');
   const refuseFee = (refuseP.fee || 0) * (1 + ((refuseP.gst || 0) / 100));
 
-  const currentCycleInfo = getReadingCycleInfo(Date.now(), waterCycleStartDay);
-  
+  // Compute dynamic cycle groupings and date ranges
+  const cycleRanges = computeCycleAssignments(userReadings, elecCycleStartDay, waterCycleStartDay);
+
   const cycleGroups = {};
-  
+
   userReadings.forEach(item => {
-    const itemDate = item.readingDate || item.timestamp || Date.now();
-    const cycleInfo = getReadingCycleInfo(itemDate, item.type === 'ELECTRICITY' ? elecCycleStartDay : waterCycleStartDay);
-    const key = cycleInfo.monthName;
-    
+    const key = item._cycleKey || getCycleKey(item._cycleYear, item._cycleMonth);
+    const range = (cycleRanges[item.type] && cycleRanges[item.type][key]) || '';
+
     if (!cycleGroups[key]) {
       cycleGroups[key] = {
         key: key,
-        rangeStr: cycleInfo.rangeStr,
-        year: cycleInfo.year,
-        month: cycleInfo.month,
+        rangeStr: range,
+        year: item._cycleYear,
+        month: item._cycleMonth,
         elec: [],
         water: []
       };
     }
-    
+
     if (item.type === 'ELECTRICITY') {
       cycleGroups[key].elec.push(item);
     } else if (item.type === 'WATER') {
@@ -923,18 +995,28 @@ function renderHistory() {
     }
   });
 
-  if (!cycleGroups[currentCycleInfo.monthName]) {
-    cycleGroups[currentCycleInfo.monthName] = {
-      key: currentCycleInfo.monthName,
-      rangeStr: currentCycleInfo.rangeStr,
-      year: currentCycleInfo.year,
-      month: currentCycleInfo.month,
+  // Ensure current calendar cycle is represented
+  const nowDt = new Date();
+  let curY = nowDt.getFullYear();
+  let curM = nowDt.getMonth();
+  if (nowDt.getDate() < waterCycleStartDay) {
+    curM -= 1;
+    if (curM < 0) { curM = 11; curY -= 1; }
+  }
+  const currentMonthKey = getCycleKey(curY, curM);
+
+  if (!cycleGroups[currentMonthKey]) {
+    cycleGroups[currentMonthKey] = {
+      key: currentMonthKey,
+      rangeStr: cycleRanges.WATER[currentMonthKey] || cycleRanges.ELECTRICITY[currentMonthKey] || '',
+      year: curY,
+      month: curM,
       elec: [],
       water: []
     };
   }
 
-  const currGroup = cycleGroups[currentCycleInfo.monthName];
+  const currGroup = cycleGroups[currentMonthKey];
   const currElecTotal = currGroup.elec.reduce((s, x) => s + (x.totalAmount || 0), 0);
   const currWaterTotal = currGroup.water.reduce((s, x) => s + (x.totalAmount || 0), 0);
   const currCycleGrandTotal = currElecTotal + currWaterTotal + refuseFee;
@@ -943,7 +1025,7 @@ function renderHistory() {
     <div class="current-cycle-card" style="margin-bottom: 0;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <span style="font-weight:800; font-size:0.92rem; color:#0f172a;">Current Cycle Monitor</span>
-        <span style="font-weight:700; font-size:0.78rem; color:#64748b;">${currentCycleInfo.monthName}</span>
+        <span style="font-weight:700; font-size:0.78rem; color:#64748b;">${currentMonthKey}</span>
       </div>
 
       <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:14px; text-align:center;">
@@ -1058,10 +1140,11 @@ function renderBreakdownModalContent() {
   const refuseP = getActiveProvider('REFUSE');
   const refuseFee = (refuseP.fee || 0) * (1 + ((refuseP.gst || 0) / 100));
 
+  const cycleRanges = computeCycleAssignments(userReadings, elecCycleStartDay, waterCycleStartDay);
+
   const items = userReadings.filter(item => {
-    const itemDate = item.readingDate || item.timestamp || Date.now();
-    const cycleInfo = getReadingCycleInfo(itemDate, item.type === 'ELECTRICITY' ? elecCycleStartDay : waterCycleStartDay);
-    return cycleInfo.monthName === activeBreakdownGroupKey;
+    const key = item._cycleKey || getCycleKey(item._cycleYear, item._cycleMonth);
+    return key === activeBreakdownGroupKey;
   });
 
   const elecItems = items
@@ -1078,7 +1161,9 @@ function renderBreakdownModalContent() {
   const waterUsage = waterItems.reduce((s, x) => s + (x.usage || 0), 0);
 
   const grandTotal = elecTotal + waterTotal + refuseFee;
-  const cycleInfo = getReadingCycleInfo(Date.now(), waterCycleStartDay);
+
+  const elecRangeStr = (cycleRanges.ELECTRICITY && cycleRanges.ELECTRICITY[activeBreakdownGroupKey]) || '';
+  const waterRangeStr = (cycleRanges.WATER && cycleRanges.WATER[activeBreakdownGroupKey]) || '';
 
   const titleEl = document.getElementById('breakdownTitle');
   if (titleEl) titleEl.innerText = activeBreakdownGroupKey.toUpperCase();
@@ -1110,7 +1195,7 @@ function renderBreakdownModalContent() {
             <div style="background:#fef2f2; color:#d97706; width:32px; height:32px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-weight:800;">⚡</div>
             <div>
               <strong style="font-size:0.82rem; font-weight:800; color:#d97706; display:block;">Electricity Compiled</strong>
-              <span style="font-size:0.68rem; color:#64748b; font-weight:600;">${cycleInfo.rangeStr}</span>
+              <span style="font-size:0.68rem; color:#64748b; font-weight:600;">${elecRangeStr}</span>
             </div>
           </div>
           <span style="background:#fef2f2; color:#d97706; font-size:0.68rem; font-weight:800; padding:3px 8px; border-radius:10px;">${elecItems.length} entries</span>
@@ -1128,7 +1213,7 @@ function renderBreakdownModalContent() {
         </div>
 
         <div style="font-size:0.68rem; color:#94a3b8; font-style:italic; margin:4px 0 2px 0;">
-          💡 Double-tap any entry to edit date or reading.
+          💡 Double-tap any entry to edit date, readings, or set Cycle End.
         </div>
 
         <!-- Logs Breakdown (Double-Tap to Edit) -->
@@ -1139,9 +1224,10 @@ function renderBreakdownModalContent() {
                  onclick="window.handleRowTap('${item.id}')" 
                  ondblclick="window.openEditReadingModal('${item.id}')"
                  title="Double tap to edit">
-              <div>
+              <div style="display:flex; align-items:center;">
                 <span style="color:#0f172a; font-weight:700;">${formatDateDMY(item.readingDate || item.timestamp)}</span>
                 <span style="color:#64748b; margin-left:6px;">(${Math.round(item.previousReading)} ➔ ${Math.round(item.currentReading)})</span>
+                ${item.isCycleEnd ? '<span style="background:#fef3c7; color:#b45309; font-size:0.65rem; font-weight:800; padding:2px 6px; border-radius:6px; margin-left:6px;">🏁 Cycle End</span>' : ''}
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <strong style="color:#d97706;">S$${(item.totalAmount || 0).toFixed(2)}</strong>
@@ -1166,7 +1252,7 @@ function renderBreakdownModalContent() {
             <div style="background:#f0f9ff; color:#0284c7; width:32px; height:32px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-weight:800;">💧</div>
             <div>
               <strong style="font-size:0.82rem; font-weight:800; color:#0284c7; display:block;">Water Compiled</strong>
-              <span style="font-size:0.68rem; color:#64748b; font-weight:600;">${cycleInfo.rangeStr}</span>
+              <span style="font-size:0.68rem; color:#64748b; font-weight:600;">${waterRangeStr}</span>
             </div>
           </div>
           <span style="background:#f0f9ff; color:#0284c7; font-size:0.68rem; font-weight:800; padding:3px 8px; border-radius:10px;">${waterItems.length} entries</span>
@@ -1184,7 +1270,7 @@ function renderBreakdownModalContent() {
         </div>
 
         <div style="font-size:0.68rem; color:#94a3b8; font-style:italic; margin:4px 0 2px 0;">
-          💡 Double-tap any entry to edit date or reading.
+          💡 Double-tap any entry to edit date, readings, or set Cycle End.
         </div>
 
         <!-- Logs Breakdown (Double-Tap to Edit) -->
@@ -1195,9 +1281,10 @@ function renderBreakdownModalContent() {
                  onclick="window.handleRowTap('${item.id}')" 
                  ondblclick="window.openEditReadingModal('${item.id}')"
                  title="Double tap to edit">
-              <div>
+              <div style="display:flex; align-items:center;">
                 <span style="color:#0f172a; font-weight:700;">${formatDateDMY(item.readingDate || item.timestamp)}</span>
                 <span style="color:#64748b; margin-left:6px;">(${parseFloat(item.previousReading || 0).toFixed(3)} ➔ ${parseFloat(item.currentReading || 0).toFixed(3)})</span>
+                ${item.isCycleEnd ? '<span style="background:#e0f2fe; color:#0284c7; font-size:0.65rem; font-weight:800; padding:2px 6px; border-radius:6px; margin-left:6px;">🏁 Cycle End</span>' : ''}
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <strong style="color:#0284c7;">S$${(item.totalAmount || 0).toFixed(2)}</strong>
@@ -1256,6 +1343,7 @@ window.openEditReadingModal = function(id) {
   const currInput = document.getElementById('editReadingCurr');
   const prevLabel = document.getElementById('editReadingPrevLabel');
   const currLabel = document.getElementById('editReadingCurrLabel');
+  const isCycleEndCheck = document.getElementById('editReadingIsCycleEnd');
 
   const unit = item.type === 'ELECTRICITY' ? 'kWh' : 'm³';
   if (prevLabel) prevLabel.innerText = `Previous Reading (${unit})`;
@@ -1275,6 +1363,10 @@ window.openEditReadingModal = function(id) {
     currInput.value = item.type === 'ELECTRICITY' 
       ? Math.round(item.currentReading || 0).toString() 
       : parseFloat(item.currentReading || 0).toFixed(3);
+  }
+
+  if (isCycleEndCheck) {
+    isCycleEndCheck.checked = !!item.isCycleEnd;
   }
 
   const modal = document.getElementById('editReadingModal');
@@ -1297,6 +1389,7 @@ if (btnSaveEdited) {
 
     const dateInput = document.getElementById('editReadingDate');
     const currInput = document.getElementById('editReadingCurr');
+    const isCycleEndCheck = document.getElementById('editReadingIsCycleEnd');
 
     const newDateStr = dateInput ? dateInput.value : '';
     const newCurrVal = parseFloat(currInput ? currInput.value : 0) || 0;
@@ -1321,6 +1414,9 @@ if (btnSaveEdited) {
       item.currentReading = parseFloat(newCurrVal.toFixed(3));
       item.reading = parseFloat(newCurrVal.toFixed(3));
     }
+
+    // Save cycle end checkbox state
+    item.isCycleEnd = isCycleEndCheck ? isCycleEndCheck.checked : false;
 
     rechainAndRecalculateReadings(item.type);
     await syncReadingsToFirebase();
