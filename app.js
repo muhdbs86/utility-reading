@@ -167,7 +167,6 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
       }
       let idx = y * 12 + m;
 
-      // If a cutoff exists for this cycle, and this reading is AFTER the cutoff, advance to next cycle
       while (cutoffs[idx] && item.id !== cutoffs[idx].itemId && itemTime > cutoffs[idx].dateMs) {
         idx += 1;
       }
@@ -182,7 +181,6 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
     // 3. Compute dynamic date ranges per cycle for this utility type
     const allAssignedIndices = new Set(items.map(it => it._cycleYear * 12 + it._cycleMonth));
     
-    // Also include current month's cycle
     const nowDt = new Date();
     let curY = nowDt.getFullYear();
     let curM = nowDt.getMonth();
@@ -197,7 +195,6 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
       const m = idx % 12;
       const key = getCycleKey(y, m);
 
-      // Start Date: If previous cycle had a cutoff, start is the next day. Otherwise default cycleDay.
       let startDate;
       if (cutoffs[idx - 1]) {
         startDate = new Date(cutoffs[idx - 1].dateMs + 86400000);
@@ -205,7 +202,6 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
         startDate = new Date(y, m, cycleDay);
       }
 
-      // End Date: If this cycle has a cutoff, use it. Otherwise default cycleDay - 1.
       let endDate;
       if (cutoffs[idx]) {
         endDate = new Date(cutoffs[idx].dateMs);
@@ -345,24 +341,50 @@ function calculateElecEst() {
   return { usage, total };
 }
 
-// Dynamic Input Formatting Helpers
-function formatWaterInputAutoDecimal(inputEl) {
+// Smart Water Formatter: Automatically appends dot after 4 digits (e.g. 1234 -> 1234. -> 1234.567)
+function handleWaterInput(e, inputEl, callback) {
   if (!inputEl) return;
-  inputEl.addEventListener('input', () => {
-    let raw = inputEl.value;
-    let digits = raw.replace(/\D/g, '');
-    if (!digits || parseInt(digits, 10) === 0) {
-      inputEl.value = '';
+  let raw = inputEl.value;
+  if (!raw) {
+    if (callback) callback();
+    return;
+  }
+
+  const isDeleting = e && (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward');
+
+  if (raw.includes('.')) {
+    const parts = raw.split('.');
+    let intPart = parts[0].replace(/\D/g, '').slice(0, 6);
+    let decPart = parts.slice(1).join('').replace(/\D/g, '').slice(0, 3);
+
+    if (parts.length > 1 && parts[1] === '' && isDeleting) {
+      inputEl.value = intPart;
+    } else if (raw.endsWith('.') && decPart === '') {
+      inputEl.value = intPart + '.';
     } else {
-      if (digits.length > 9) digits = digits.slice(0, 9);
-      const num = parseInt(digits, 10);
-      inputEl.value = (num / 1000).toFixed(3);
+      inputEl.value = intPart + '.' + decPart;
     }
-    calculateWaterEst();
-  });
+  } else {
+    let digits = raw.replace(/\D/g, '');
+    if (digits.length === 4) {
+      if (!isDeleting) {
+        inputEl.value = digits + '.';
+      } else {
+        inputEl.value = digits;
+      }
+    } else if (digits.length > 4) {
+      let intPart = digits.slice(0, 4);
+      let decPart = digits.slice(4, 7);
+      inputEl.value = intPart + '.' + decPart;
+    } else {
+      inputEl.value = digits;
+    }
+  }
+
+  if (callback) callback();
 }
 
-function formatElecInputWholeNumber(inputEl) {
+function formatElecInputWholeNumber(inputEl, callback) {
   if (!inputEl) return;
   inputEl.addEventListener('input', () => {
     let raw = inputEl.value;
@@ -373,14 +395,22 @@ function formatElecInputWholeNumber(inputEl) {
       if (digits.length > 8) digits = digits.slice(0, 8);
       inputEl.value = parseInt(digits, 10).toString();
     }
-    calculateElecEst();
+    if (callback) callback();
   });
 }
 
-formatWaterInputAutoDecimal(document.getElementById('waterPrevInput'));
-formatWaterInputAutoDecimal(document.getElementById('waterCurrInput'));
-formatElecInputWholeNumber(document.getElementById('elecPrevInput'));
-formatElecInputWholeNumber(document.getElementById('elecCurrInput'));
+// Bind Main Screen Form Input Listeners
+const waterPrevInp = document.getElementById('waterPrevInput');
+const waterCurrInp = document.getElementById('waterCurrInput');
+if (waterPrevInp) {
+  waterPrevInp.addEventListener('input', (e) => handleWaterInput(e, waterPrevInp, calculateWaterEst));
+}
+if (waterCurrInp) {
+  waterCurrInp.addEventListener('input', (e) => handleWaterInput(e, waterCurrInp, calculateWaterEst));
+}
+
+formatElecInputWholeNumber(document.getElementById('elecPrevInput'), calculateElecEst);
+formatElecInputWholeNumber(document.getElementById('elecCurrInput'), calculateElecEst);
 
 // Auto-fill Previous & Current Readings Directly from Cloud Memory
 function autofillLatestReadings() {
@@ -968,9 +998,7 @@ function renderHistory() {
   const refuseP = getActiveProvider('REFUSE');
   const refuseFee = (refuseP.fee || 0) * (1 + ((refuseP.gst || 0) / 100));
 
-  // Compute dynamic cycle groupings and date ranges
   const cycleRanges = computeCycleAssignments(userReadings, elecCycleStartDay, waterCycleStartDay);
-
   const cycleGroups = {};
 
   userReadings.forEach(item => {
@@ -995,7 +1023,6 @@ function renderHistory() {
     }
   });
 
-  // Ensure current calendar cycle is represented
   const nowDt = new Date();
   let curY = nowDt.getFullYear();
   let curM = nowDt.getMonth();
@@ -1201,7 +1228,6 @@ function renderBreakdownModalContent() {
           <span style="background:#fef2f2; color:#d97706; font-size:0.68rem; font-weight:800; padding:3px 8px; border-radius:10px;">${elecItems.length} entries</span>
         </div>
 
-        <!-- Single Line Provider & Two-Tier Summary -->
         <div style="padding:8px 0; border-top:1px solid #f1f5f9; font-size:0.75rem;">
           <div style="margin-bottom:4px; color:#64748b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
             Providers: <strong style="color:#0f172a;">${elecItems[0]?.providerName || activeElecP.name}</strong>
@@ -1216,7 +1242,6 @@ function renderBreakdownModalContent() {
           💡 Double-tap any entry to edit date, readings, or set Cycle End.
         </div>
 
-        <!-- Logs Breakdown (Double-Tap to Edit) -->
         <div style="margin-top:6px; border-top:1px dashed #e2e8f0; padding-top:4px;">
           ${elecItems.length === 0 ? '<p style="font-size:0.72rem; color:#94a3b8; font-style:italic;">No electricity entries.</p>' : elecItems.map(item => `
             <div class="log-row-item" 
@@ -1258,7 +1283,6 @@ function renderBreakdownModalContent() {
           <span style="background:#f0f9ff; color:#0284c7; font-size:0.68rem; font-weight:800; padding:3px 8px; border-radius:10px;">${waterItems.length} entries</span>
         </div>
 
-        <!-- Single Line Provider & Two-Tier Summary -->
         <div style="padding:8px 0; border-top:1px solid #f1f5f9; font-size:0.75rem;">
           <div style="margin-bottom:4px; color:#64748b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
             Providers: <strong style="color:#0f172a;">${waterItems[0]?.providerName || activeWaterP.name}</strong>
@@ -1273,7 +1297,6 @@ function renderBreakdownModalContent() {
           💡 Double-tap any entry to edit date, readings, or set Cycle End.
         </div>
 
-        <!-- Logs Breakdown (Double-Tap to Edit) -->
         <div style="margin-top:6px; border-top:1px dashed #e2e8f0; padding-top:4px;">
           ${waterItems.length === 0 ? '<p style="font-size:0.72rem; color:#94a3b8; font-style:italic;">No water entries.</p>' : waterItems.map(item => `
             <div class="log-row-item" 
@@ -1329,14 +1352,29 @@ window.handleRowTap = function(id) {
   }
 };
 
-// Double-Tap Edit Reading Dialog State & Methods
+// Double-Tap Edit Reading Dialog State & Dynamic Formatting
 let editingReadingRecordId = null;
+let currentEditingItemType = null;
+
+const editCurrInput = document.getElementById('editReadingCurr');
+if (editCurrInput) {
+  editCurrInput.addEventListener('input', (e) => {
+    if (currentEditingItemType === 'WATER') {
+      handleWaterInput(e, editCurrInput);
+    } else if (currentEditingItemType === 'ELECTRICITY') {
+      let raw = editCurrInput.value.replace(/\D/g, '');
+      if (raw.length > 8) raw = raw.slice(0, 8);
+      editCurrInput.value = raw ? parseInt(raw, 10).toString() : '';
+    }
+  });
+}
 
 window.openEditReadingModal = function(id) {
   const item = userReadings.find(x => x.id === id);
   if (!item) return;
 
   editingReadingRecordId = id;
+  currentEditingItemType = item.type;
 
   const dateInput = document.getElementById('editReadingDate');
   const prevInput = document.getElementById('editReadingPrev');
@@ -1348,6 +1386,10 @@ window.openEditReadingModal = function(id) {
   const unit = item.type === 'ELECTRICITY' ? 'kWh' : 'm³';
   if (prevLabel) prevLabel.innerText = `Previous Reading (${unit})`;
   if (currLabel) currLabel.innerText = `Current Reading (${unit})`;
+
+  if (currInput) {
+    currInput.placeholder = item.type === 'ELECTRICITY' ? 'e.g. 1423' : 'e.g. 1234.567';
+  }
 
   if (dateInput) {
     dateInput.value = formatDateYMD(item.readingDate || item.timestamp);
@@ -1375,6 +1417,7 @@ window.openEditReadingModal = function(id) {
 
 window.closeEditReadingModal = function() {
   editingReadingRecordId = null;
+  currentEditingItemType = null;
   const modal = document.getElementById('editReadingModal');
   if (modal) modal.classList.add('hidden');
 };
