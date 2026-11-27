@@ -409,9 +409,22 @@
         <input type="text" id="editReadingPrev" class="modal-input" disabled style="background:#f1f5f9; color:#64748b; cursor:not-allowed;">
       </div>
 
-      <div style="margin-bottom: 16px;">
+      <div style="margin-bottom: 12px;">
         <label class="modal-label" id="editReadingCurrLabel">Current Reading</label>
         <input type="text" id="editReadingCurr" class="modal-input" inputmode="numeric">
+      </div>
+
+      <!-- Checkbox to state Cycle End Date (Cut-off) -->
+      <div style="margin: 14px 0 16px 0; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px;">
+        <label style="display: flex; align-items: flex-start; gap: 8px; font-size: 0.78rem; font-weight: 700; color: #0f172a; cursor: pointer; user-select: none;">
+          <input type="checkbox" id="editReadingIsCycleEnd" style="width: 18px; height: 18px; margin-top: 1px; accent-color: var(--primary);">
+          <div>
+            <span>Set as Cycle End Date (Cut-off)</span>
+            <span style="display: block; font-size: 0.7rem; font-weight: 500; color: #64748b; margin-top: 2px;">
+              Ends this billing cycle on this date. Any records after will move to the next cycle.
+            </span>
+          </div>
+        </label>
       </div>
 
       <div style="display: flex; gap: 10px;">
@@ -484,7 +497,6 @@
 
         <!-- Water Tiered Fields -->
         <div id="modalWaterTieredFields" class="hidden">
-          <!-- Tier 1 Box -->
           <div class="tier-box">
             <div style="font-weight:700; font-size:0.78rem; color:#0f172a; margin-bottom:2px;">Tier 1 Rate before GST (Up to 40 m³)</div>
             <div style="font-size:0.72rem; color:#475569; margin-bottom:8px;">
@@ -506,7 +518,6 @@
             </div>
           </div>
 
-          <!-- Tier 2 Box -->
           <div class="tier-box">
             <div style="font-weight:700; font-size:0.78rem; color:#0f172a; margin-bottom:2px;">Tier 2 Rate before GST (Above 40 m³)</div>
             <div style="font-size:0.72rem; color:#475569; margin-bottom:8px;">
