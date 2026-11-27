@@ -90,6 +90,19 @@ function getActiveProvider(type) {
 }
 
 function getDefaultCycleStartDate(type = 'WATER') {
+  // If an early cutoff was declared recently, next cycle starts on the very next day
+  const cutoffItems = userReadings
+    .filter(r => r.type === type && r.isCycleEnd)
+    .sort((a, b) => (b.readingDate || b.timestamp || 0) - (a.readingDate || a.timestamp || 0));
+
+  if (cutoffItems.length > 0) {
+    const latestCutoff = cutoffItems[0];
+    const cutoffTime = latestCutoff.readingDate || latestCutoff.timestamp;
+    if (Date.now() - cutoffTime < 45 * 86400000) {
+      return formatDateYMD(cutoffTime + 86400000);
+    }
+  }
+
   const cycleDay = type === 'ELECTRICITY' ? elecCycleStartDay : waterCycleStartDay;
   const today = new Date();
   let year = today.getFullYear();
@@ -128,7 +141,7 @@ function getCycleKey(year, month) {
   return dt.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
 
-// Cycle Assignment Engine: Names cycles after the closing/bill month
+// Cycle Assignment Engine: Names cycles by closing/bill month and handles custom cutoffs
 function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
   const cycleRanges = { ELECTRICITY: {}, WATER: {} };
 
@@ -138,7 +151,7 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
       .filter(r => r.type === type)
       .sort((a, b) => (a.readingDate || a.timestamp || 0) - (b.readingDate || b.timestamp || 0));
 
-    // 1. Gather declared cycle end cutoffs (names cycle by closing month)
+    // 1. Gather declared cycle end cutoffs
     const cutoffs = {};
     items.forEach(item => {
       if (item.isCycleEnd) {
@@ -189,13 +202,13 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
       if (curM > 11) { curM = 0; curY += 1; }
     }
     allAssignedIndices.add(curY * 12 + curM);
+    allAssignedIndices.add(curY * 12 + curM + 1);
 
     allAssignedIndices.forEach(idx => {
       const y = Math.floor(idx / 12);
       const m = idx % 12;
       const key = getCycleKey(y, m);
 
-      // Start Date: Prior cutoff + 1 day, or start from (month - 1) on cycleDay
       let startDate;
       if (cutoffs[idx - 1]) {
         startDate = new Date(cutoffs[idx - 1].dateMs + 86400000);
@@ -206,7 +219,6 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
         startDate = new Date(startY, startM, cycleDay);
       }
 
-      // End Date: Current cutoff, or closes in month `m` on (cycleDay - 1)
       let endDate;
       if (cutoffs[idx]) {
         endDate = new Date(cutoffs[idx].dateMs);
@@ -1025,21 +1037,54 @@ function renderHistory() {
     }
   });
 
+  // Intelligent Active Cycle Key Resolution
+  let latestReadingCycleIdx = null;
+  userReadings.forEach(item => {
+    if (item._cycleYear !== undefined && item._cycleMonth !== undefined) {
+      const idx = item._cycleYear * 12 + item._cycleMonth;
+      if (latestReadingCycleIdx === null || idx > latestReadingCycleIdx) {
+        latestReadingCycleIdx = idx;
+      }
+    }
+  });
+
+  const nowTime = Date.now();
   const nowDt = new Date();
+  const cycleDay = waterCycleStartDay;
   let curY = nowDt.getFullYear();
   let curM = nowDt.getMonth();
-  if (nowDt.getDate() >= waterCycleStartDay) {
+  if (nowDt.getDate() >= cycleDay) {
     curM += 1;
     if (curM > 11) { curM = 0; curY += 1; }
   }
-  const currentMonthKey = getCycleKey(curY, curM);
+  let calendarCycleIdx = curY * 12 + curM;
+
+  // If previous cycle closed early, advance calendar cycle
+  const hasClosedEarly = userReadings.some(item => {
+    if (!item.isCycleEnd) return false;
+    const itemTime = item.readingDate || item.timestamp || 0;
+    return item._cycleYear === curY && item._cycleMonth === curM && nowTime > itemTime;
+  });
+
+  if (hasClosedEarly) {
+    calendarCycleIdx += 1;
+  }
+
+  // Active cycle being monitored is the latest ongoing cycle
+  const activeIdx = latestReadingCycleIdx !== null 
+    ? Math.max(latestReadingCycleIdx, calendarCycleIdx) 
+    : calendarCycleIdx;
+
+  const activeYear = Math.floor(activeIdx / 12);
+  const activeMonth = activeIdx % 12;
+  const currentMonthKey = getCycleKey(activeYear, activeMonth);
 
   if (!cycleGroups[currentMonthKey]) {
     cycleGroups[currentMonthKey] = {
       key: currentMonthKey,
       rangeStr: cycleRanges.WATER[currentMonthKey] || cycleRanges.ELECTRICITY[currentMonthKey] || '',
-      year: curY,
-      month: curM,
+      year: activeYear,
+      month: activeMonth,
       elec: [],
       water: []
     };
