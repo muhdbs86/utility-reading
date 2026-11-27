@@ -128,7 +128,7 @@ function getCycleKey(year, month) {
   return dt.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
 
-// Intelligent Cycle Assignment Engine with Custom End Date Overrides
+// Cycle Assignment Engine: Names cycles after the closing/bill month
 function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
   const cycleRanges = { ELECTRICITY: {}, WATER: {} };
 
@@ -138,7 +138,7 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
       .filter(r => r.type === type)
       .sort((a, b) => (a.readingDate || a.timestamp || 0) - (b.readingDate || b.timestamp || 0));
 
-    // 1. Gather declared cycle end cutoffs
+    // 1. Gather declared cycle end cutoffs (names cycle by closing month)
     const cutoffs = {};
     items.forEach(item => {
       if (item.isCycleEnd) {
@@ -146,24 +146,24 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
         const dt = new Date(itemTime);
         let y = dt.getFullYear();
         let m = dt.getMonth();
-        if (dt.getDate() < cycleDay) {
-          m -= 1;
-          if (m < 0) { m = 11; y -= 1; }
+        if (dt.getDate() >= cycleDay) {
+          m += 1;
+          if (m > 11) { m = 0; y += 1; }
         }
         const idx = y * 12 + m;
         cutoffs[idx] = { dateMs: itemTime, itemId: item.id };
       }
     });
 
-    // 2. Assign each reading to its cycle, pushing entries after a custom cutoff to the next cycle
+    // 2. Assign each reading to its cycle
     items.forEach(item => {
       const itemTime = item.readingDate || item.timestamp || Date.now();
       const dt = new Date(itemTime);
       let y = dt.getFullYear();
       let m = dt.getMonth();
-      if (dt.getDate() < cycleDay) {
-        m -= 1;
-        if (m < 0) { m = 11; y -= 1; }
+      if (dt.getDate() >= cycleDay) {
+        m += 1;
+        if (m > 11) { m = 0; y += 1; }
       }
       let idx = y * 12 + m;
 
@@ -178,15 +178,15 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
       item._cycleKey = getCycleKey(assignedY, assignedM);
     });
 
-    // 3. Compute dynamic date ranges per cycle for this utility type
+    // 3. Compute dynamic date ranges per cycle
     const allAssignedIndices = new Set(items.map(it => it._cycleYear * 12 + it._cycleMonth));
     
     const nowDt = new Date();
     let curY = nowDt.getFullYear();
     let curM = nowDt.getMonth();
-    if (nowDt.getDate() < cycleDay) {
-      curM -= 1;
-      if (curM < 0) { curM = 11; curY -= 1; }
+    if (nowDt.getDate() >= cycleDay) {
+      curM += 1;
+      if (curM > 11) { curM = 0; curY += 1; }
     }
     allAssignedIndices.add(curY * 12 + curM);
 
@@ -195,21 +195,23 @@ function computeCycleAssignments(readings, defaultElecDay, defaultWaterDay) {
       const m = idx % 12;
       const key = getCycleKey(y, m);
 
+      // Start Date: Prior cutoff + 1 day, or start from (month - 1) on cycleDay
       let startDate;
       if (cutoffs[idx - 1]) {
         startDate = new Date(cutoffs[idx - 1].dateMs + 86400000);
       } else {
-        startDate = new Date(y, m, cycleDay);
+        let startM = m - 1;
+        let startY = y;
+        if (startM < 0) { startM = 11; startY -= 1; }
+        startDate = new Date(startY, startM, cycleDay);
       }
 
+      // End Date: Current cutoff, or closes in month `m` on (cycleDay - 1)
       let endDate;
       if (cutoffs[idx]) {
         endDate = new Date(cutoffs[idx].dateMs);
       } else {
-        let endM = m + 1;
-        let endY = y;
-        if (endM > 11) { endM = 0; endY += 1; }
-        endDate = new Date(endY, endM, cycleDay - 1);
+        endDate = new Date(y, m, cycleDay - 1);
       }
 
       cycleRanges[type][key] = `${formatDateDMY(startDate.getTime())} - ${formatDateDMY(endDate.getTime())}`;
@@ -1026,9 +1028,9 @@ function renderHistory() {
   const nowDt = new Date();
   let curY = nowDt.getFullYear();
   let curM = nowDt.getMonth();
-  if (nowDt.getDate() < waterCycleStartDay) {
-    curM -= 1;
-    if (curM < 0) { curM = 11; curY -= 1; }
+  if (nowDt.getDate() >= waterCycleStartDay) {
+    curM += 1;
+    if (curM > 11) { curM = 0; curY += 1; }
   }
   const currentMonthKey = getCycleKey(curY, curM);
 
